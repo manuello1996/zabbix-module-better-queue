@@ -1,0 +1,16 @@
+{
+	"manifest_version": 2.0,
+	"id": "better-queue",
+	"name": "Better Queue",
+	"namespace": "BetterQueue",
+	"version": "1.0",
+	"author": "Manuel Pesenti",
+	"description": "Replaces the queue details page with a host-grouped queue view and filters.",
+	"actions": {
+		"queue.details": {
+			"class": "QueueDetails",
+			"layout": "layout.htmlpage",
+			"view": "better.queue.details"
+		}
+	}
+}
