@@ -1,0 +1,95 @@
+zabbix_export:
+  version: '7.0'
+  template_groups:
+    - uuid: a571c0d144b14fd4a87a9d9b2aa9fcd6
+      name: Applications
+  templates:
+    - uuid: 1457820fed974e80a7dc07b738a5b4bc
+      template: Queue
+      name: Queue
+      description: |
+        Per-host Zabbix item queue metrics collected by the Better Queue collector.
+
+        The collector runs centrally, reads the Zabbix server queue details, groups queued items by host and pushes
+        values to this template's trapper items through the Zabbix API history.push method.
+
+        Required collector keys:
+        - queue.items
+        - queue.max_delay
+        - queue.oldest_nextcheck
+      vendor:
+        name: Manuel Pesenti
+        version: '1.0'
+      groups:
+        - name: Applications
+      items:
+        - uuid: 80d4e0f01f7a4edf93bfb9ea425a1e81
+          name: 'Queue: Items'
+          type: TRAP
+          key: queue.items
+          delay: '0'
+          history: 30d
+          trends: 365d
+          description: 'Number of queued Zabbix items currently associated with this host.'
+          tags:
+            - tag: component
+              value: queue
+          triggers:
+            - uuid: 3ef0cf39c93849afba9b4c9423cf0b62
+              expression: 'last(/Queue/queue.items)>100'
+              name: 'Queue: Host has more than 100 queued items'
+              opdata: 'Queued items: {ITEM.LASTVALUE1}'
+              priority: AVERAGE
+              description: |
+                More than 100 items for this host are currently waiting in the Zabbix item queue.
+
+                This usually indicates that checks for the host are delayed, the assigned proxy/server is overloaded,
+                or the host has many checks that cannot be processed in time.
+              tags:
+                - tag: scope
+                  value: performance
+                - tag: component
+                  value: queue
+        - uuid: 15695a5915bb4af69350fed44c7efbbd
+          name: 'Queue: Max delay'
+          type: TRAP
+          key: queue.max_delay
+          delay: '0'
+          history: 30d
+          trends: 365d
+          units: s
+          description: 'Largest delay, in seconds, among queued Zabbix items for this host.'
+          tags:
+            - tag: component
+              value: queue
+          triggers:
+            - uuid: e45be812bdb646dd92f835073f647d71
+              expression: 'last(/Queue/queue.max_delay)>600'
+              name: 'Queue: Host item queue delay is over 10 minutes'
+              opdata: 'Max delay: {ITEM.LASTVALUE1}'
+              priority: WARNING
+              description: 'At least one queued item for this host is delayed by more than 10 minutes.'
+              tags:
+                - tag: scope
+                  value: performance
+                - tag: component
+                  value: queue
+        - uuid: add599f768484b80847715eb81b0f1ef
+          name: 'Queue: Oldest scheduled check'
+          type: TRAP
+          key: queue.oldest_nextcheck
+          delay: '0'
+          history: 30d
+          trends: '0'
+          units: unixtime
+          description: 'Unix timestamp of the oldest scheduled check currently queued for this host. Value is 0 when the host has no queued items.'
+          tags:
+            - tag: component
+              value: queue
+      tags:
+        - tag: class
+          value: application
+        - tag: target
+          value: zabbix
+        - tag: component
+          value: queue
