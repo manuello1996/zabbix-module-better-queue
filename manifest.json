@@ -7,6 +7,11 @@
 	"author": "Manuel Pesenti",
 	"description": "Replaces the queue details page with a host-grouped queue view and filters.",
 	"actions": {
+		"better.queue.view": {
+			"class": "QueueView",
+			"layout": "layout.htmlpage",
+			"view": "better.queue.view"
+		},
 		"queue.details": {
 			"class": "QueueDetails",
 			"layout": "layout.htmlpage",

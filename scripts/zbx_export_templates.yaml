@@ -17,6 +17,7 @@ zabbix_export:
         - queue.items
         - queue.max_delay
         - queue.oldest_nextcheck
+        - queue.details
       vendor:
         name: Manuel Pesenti
         version: '1.0'
@@ -83,6 +84,17 @@ zabbix_export:
           trends: '0'
           units: unixtime
           description: 'Unix timestamp of the oldest scheduled check currently queued for this host. Value is 0 when the host has no queued items.'
+          tags:
+            - tag: component
+              value: queue
+        - uuid: c2d6e609ed6649edb94a6ec055523986
+          name: 'Queue: Item details'
+          type: TRAP
+          key: queue.details
+          delay: '0'
+          history: 7d
+          value_type: TEXT
+          description: 'Compact JSON list of queued item details for this host. Used by the Better Queue frontend page to show item-level queue rows to non-Super admin users.'
           tags:
             - tag: component
               value: queue

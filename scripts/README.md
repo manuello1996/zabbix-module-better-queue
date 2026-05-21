@@ -10,6 +10,7 @@ Add these trapper items to the hosts, preferably through a template:
 queue.items
 queue.max_delay
 queue.oldest_nextcheck
+queue.details
 ```
 
 Minimum required item for your requested trigger:
@@ -68,6 +69,8 @@ To send values instead of only printing them, remove `--dry-run`.
 ## Important
 
 The script pushes values to the Zabbix host technical name and item key through `history.push`. It also stores previously reported hosts in a state file and pushes `0` when a host disappears from the queue, so triggers can recover.
+
+`queue.details` is a text trapper item containing compact JSON with the queued item names, keys, scheduled check timestamps and delay seconds. It is used by the frontend **Queue status** page to show item-level details to users who do not have access to Administration queue details.
 
 Default state file:
 

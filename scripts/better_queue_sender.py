@@ -45,8 +45,16 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--count-key", default=os.getenv("BQ_COUNT_KEY", "queue.items"))
     parser.add_argument("--max-delay-key", default=os.getenv("BQ_MAX_DELAY_KEY", "queue.max_delay"))
     parser.add_argument("--oldest-check-key", default=os.getenv("BQ_OLDEST_CHECK_KEY", "queue.oldest_nextcheck"))
+    parser.add_argument("--details-key", default=os.getenv("BQ_DETAILS_KEY", "queue.details"))
+    parser.add_argument(
+        "--details-limit-per-host",
+        type=int,
+        default=int(os.getenv("BQ_DETAILS_LIMIT_PER_HOST", "500")),
+        help="Maximum queued item details to store per host in the text trapper item."
+    )
     parser.add_argument("--no-max-delay", action="store_true")
     parser.add_argument("--no-oldest-check", action="store_true")
+    parser.add_argument("--no-details", action="store_true")
     parser.add_argument("--connect-timeout", type=float, default=float(os.getenv("BQ_CONNECT_TIMEOUT", "5")))
     parser.add_argument("--read-timeout", type=float, default=float(os.getenv("BQ_READ_TIMEOUT", "30")))
     parser.add_argument("--dry-run", action="store_true")
@@ -186,12 +194,12 @@ def chunks(values: list[str], size: int) -> list[list[str]]:
     return [values[index:index + size] for index in range(0, len(values), size)]
 
 
-def get_item_hosts(api: ZabbixApi, itemids: list[str]) -> dict[str, str]:
-    hosts_by_itemid: dict[str, str] = {}
+def get_item_details(api: ZabbixApi, itemids: list[str]) -> dict[str, dict[str, str]]:
+    details_by_itemid: dict[str, dict[str, str]] = {}
 
     for itemid_chunk in chunks(itemids, 500):
         items = api.call("item.get", {
-            "output": ["itemid", "hostid"],
+            "output": ["itemid", "name", "key_"],
             "selectHosts": ["host"],
             "itemids": itemid_chunk,
             "webitems": True
@@ -199,35 +207,44 @@ def get_item_hosts(api: ZabbixApi, itemids: list[str]) -> dict[str, str]:
         for item in items:
             hosts = item.get("hosts") or []
             if hosts:
-                hosts_by_itemid[str(item["itemid"])] = hosts[0]["host"]
+                details_by_itemid[str(item["itemid"])] = {
+                    "host": hosts[0]["host"],
+                    "name": item.get("name", ""),
+                    "key": item.get("key_", "")
+                }
 
-        missing = [itemid for itemid in itemid_chunk if itemid not in hosts_by_itemid]
+        missing = [itemid for itemid in itemid_chunk if itemid not in details_by_itemid]
         if not missing:
             continue
 
         discovery_rules = api.call("discoveryrule.get", {
-            "output": ["itemid", "hostid"],
+            "output": ["itemid", "name", "key_"],
             "selectHosts": ["host"],
             "itemids": missing
         })
         for item in discovery_rules:
             hosts = item.get("hosts") or []
             if hosts:
-                hosts_by_itemid[str(item["itemid"])] = hosts[0]["host"]
+                details_by_itemid[str(item["itemid"])] = {
+                    "host": hosts[0]["host"],
+                    "name": item.get("name", ""),
+                    "key": item.get("key_", "")
+                }
 
-    return hosts_by_itemid
+    return details_by_itemid
 
 
-def group_queue_by_host(queue_data: list[dict[str, Any]], hosts_by_itemid: dict[str, str]) -> dict[str, dict[str, int]]:
+def group_queue_by_host(queue_data: list[dict[str, Any]], details_by_itemid: dict[str, dict[str, str]]) -> dict[str, dict[str, Any]]:
     now = int(time.time())
-    grouped: dict[str, dict[str, int]] = {}
+    grouped: dict[str, dict[str, Any]] = {}
 
     for row in queue_data:
         itemid = str(row["itemid"])
-        host = hosts_by_itemid.get(itemid)
-        if host is None:
+        item = details_by_itemid.get(itemid)
+        if item is None:
             continue
 
+        host = item["host"]
         nextcheck = int(row["nextcheck"])
         delay = max(0, now - nextcheck)
 
@@ -235,12 +252,20 @@ def group_queue_by_host(queue_data: list[dict[str, Any]], hosts_by_itemid: dict[
             grouped[host] = {
                 "count": 0,
                 "max_delay": 0,
-                "oldest_nextcheck": nextcheck
+                "oldest_nextcheck": nextcheck,
+                "items": []
             }
 
         grouped[host]["count"] += 1
         grouped[host]["max_delay"] = max(grouped[host]["max_delay"], delay)
         grouped[host]["oldest_nextcheck"] = min(grouped[host]["oldest_nextcheck"], nextcheck)
+        grouped[host]["items"].append({
+            "itemid": itemid,
+            "name": item["name"],
+            "key": item["key"],
+            "nextcheck": nextcheck,
+            "delay": delay
+        })
 
     return grouped
 
@@ -264,13 +289,24 @@ def save_current_hosts(path: str, hosts: set[str]) -> None:
     state_path.write_text(json.dumps({"hosts": sorted(hosts)}, indent=2) + "\n")
 
 
-def build_history_values(args: argparse.Namespace, grouped: dict[str, dict[str, int]], previous_hosts: set[str]) -> list[dict[str, Any]]:
+def build_details_value(metrics: dict[str, Any], limit: int) -> str:
+    items = sorted(metrics.get("items", []), key=lambda item: (-item["delay"], item["name"].lower()))
+    limited_items = items[:max(0, limit)]
+
+    return json.dumps({
+        "total": metrics["count"],
+        "truncated": len(items) > len(limited_items),
+        "items": limited_items
+    }, separators=(",", ":"))
+
+
+def build_history_values(args: argparse.Namespace, grouped: dict[str, dict[str, Any]], previous_hosts: set[str]) -> list[dict[str, Any]]:
     values: list[dict[str, Any]] = []
     all_hosts = set(grouped) | previous_hosts
     clock = int(time.time())
 
     for host in sorted(all_hosts):
-        metrics = grouped.get(host, {"count": 0, "max_delay": 0, "oldest_nextcheck": 0})
+        metrics = grouped.get(host, {"count": 0, "max_delay": 0, "oldest_nextcheck": 0, "items": []})
 
         values.append({"host": host, "key": args.count_key, "value": metrics["count"], "clock": clock})
 
@@ -282,6 +318,14 @@ def build_history_values(args: argparse.Namespace, grouped: dict[str, dict[str, 
                 "host": host,
                 "key": args.oldest_check_key,
                 "value": metrics["oldest_nextcheck"],
+                "clock": clock
+            })
+
+        if not args.no_details:
+            values.append({
+                "host": host,
+                "key": args.details_key,
+                "value": build_details_value(metrics, args.details_limit_per_host),
                 "clock": clock
             })
 
@@ -308,12 +352,12 @@ def push_history(api: ZabbixApi, values: list[dict[str, Any]]) -> Any:
 def print_verbose_summary(
     queue_data: list[dict[str, Any]],
     total: int,
-    hosts_by_itemid: dict[str, str],
-    grouped: dict[str, dict[str, int]],
+    details_by_itemid: dict[str, dict[str, str]],
+    grouped: dict[str, dict[str, Any]],
     previous_hosts: set[str],
     values: list[dict[str, Any]]
 ) -> None:
-    unresolved = len(queue_data) - len(hosts_by_itemid)
+    unresolved = len(queue_data) - len(details_by_itemid)
 
     print("Better Queue collector")
     print(f"  queue items loaded : {len(queue_data)}")
@@ -321,7 +365,7 @@ def print_verbose_summary(
     if total > len(queue_data):
         print(f"  warning            : queue total exceeds --queue-limit by {total - len(queue_data)}", file=sys.stderr)
 
-    print(f"  resolved item hosts: {len(hosts_by_itemid)}")
+    print(f"  resolved items     : {len(details_by_itemid)}")
     if unresolved > 0:
         print(f"  unresolved items   : {unresolved}", file=sys.stderr)
 
@@ -339,7 +383,8 @@ def print_verbose_summary(
         for host, metrics in top_hosts:
             print(
                 f"    {host}: count={metrics['count']} "
-                f"max_delay={metrics['max_delay']}s oldest_nextcheck={metrics['oldest_nextcheck']}"
+                f"max_delay={metrics['max_delay']}s oldest_nextcheck={metrics['oldest_nextcheck']} "
+                f"details={min(metrics['count'], 10)} sampled"
             )
 
 
@@ -360,13 +405,13 @@ def main() -> int:
         auth = api.login()
         queue_data, total = get_queue_details(args, auth)
         itemids = [str(row["itemid"]) for row in queue_data]
-        hosts_by_itemid = get_item_hosts(api, itemids) if itemids else {}
-        grouped = group_queue_by_host(queue_data, hosts_by_itemid)
+        details_by_itemid = get_item_details(api, itemids) if itemids else {}
+        grouped = group_queue_by_host(queue_data, details_by_itemid)
         previous_hosts = load_previous_hosts(args.state_file)
         values = build_history_values(args, grouped, previous_hosts)
 
         if args.verbose:
-            print_verbose_summary(queue_data, total, hosts_by_itemid, grouped, previous_hosts, values)
+            print_verbose_summary(queue_data, total, details_by_itemid, grouped, previous_hosts, values)
 
         if args.dry_run:
             print(json.dumps(values, indent=2))
